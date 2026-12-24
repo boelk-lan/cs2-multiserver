@@ -19,7 +19,9 @@
 // Bots are rated too; the backend tells them apart by name (they all have SteamID 0).
 //
 // Filler bot (off unless enabled in the frontend): with an uneven number of human players, adds one bot
-// (bot_quota 1) so everyone gets an opponent. Bots only move on arena maps with a navigation mesh.
+// (bot_quota 1) so everyone gets an opponent. CS2 only lets bots join on maps with a navigation mesh:
+// am_mirage_mid (3272916833) has one, am_redline (3232857701) only an empty one.
+// Debug bots: css_bots <n> fills the arenas with n bots instead, until css_bots 0 or a map change.
 //
 // Config: addons/counterstrikesharp/configs/plugins/BoelkArena/BoelkArena.json; the CounterStrikeSharpHelper
 // addon sets Url from CSS_BOELK_ARENA_URL on every start and keeps everything else.
@@ -32,6 +34,7 @@ using System.Text.Json.Serialization;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Attributes.Registration;
+using CounterStrikeSharp.API.Modules.Admin;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Menu;
 using CounterStrikeSharp.API.Modules.Timers;
@@ -139,6 +142,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     {
         RegisterListener<Listeners.OnMapStart>(_ =>
         {
+            _debugBots = 0;
             _botQuota = -1; // map start resets bot_quota (CSS_BOELK_MAP_COMMANDS)
             _arenas = [];
             _duels.Clear();
@@ -706,12 +710,37 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         info.ReplyToCommand($"{_arenas.Count} arenas, {_duels.Count} duels, {_waiting.Count} waiting");
     }
 
+    int _debugBots; // css_bots, 0 = off
     int _botQuota = -1;
+
+    // Server console (also the one in the frontend) or admins: the bots' duels are rated like all others
+    [ConsoleCommand("css_bots", "Debug: fills the arenas with bots: css_bots <count>, 0 = off")]
+    [RequiresPermissions("@css/root")]
+    public void OnBots(CCSPlayerController? caller, CommandInfo info)
+    {
+        if (!int.TryParse(info.GetArg(1), out var count) || count < 0)
+        {
+            info.ReplyToCommand("Usage: css_bots <count>, 0 = off");
+            return;
+        }
+        _debugBots = count;
+        // CS2 otherwise waits for a human before any bot joins
+        Server.ExecuteCommand($"bot_join_after_player {(count > 0 ? 0 : 1)}");
+        UpdateBotQuota();
+        info.ReplyToCommand(count > 0 ? $"Adding {count} debug bots (their duels change the ELO)" : "Debug bots off");
+        // CS2 refuses bots without any message
+        if (count > 0)
+            AddTimer(3f, () =>
+            {
+                if (_debugBots > 0 && !Utilities.GetPlayers().Any(p => p is { IsValid: true, IsBot: true, IsHLTV: false }))
+                    Logger.LogWarning("BoelkArena: no bots joined - {Map} probably has no navigation mesh. Try am_mirage_mid (workshop 3272916833)", Server.MapName);
+            }, TimerFlags.STOP_ON_MAPCHANGE);
+    }
 
     void UpdateBotQuota()
     {
         var humans = Utilities.GetPlayers().Count(p => p is { IsValid: true, IsBot: false, IsHLTV: false });
-        var quota = _fillBot ? humans % 2 : 0;
+        var quota = _debugBots > 0 ? _debugBots : _fillBot ? humans % 2 : 0;
         if (quota == _botQuota) return;
         _botQuota = quota;
         Server.ExecuteCommand($"bot_quota_mode normal; bot_quota {quota}");
