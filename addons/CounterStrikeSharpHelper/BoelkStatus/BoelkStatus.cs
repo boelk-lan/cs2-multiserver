@@ -1,7 +1,7 @@
 // boelk-lan's companion plugin for every CounterStrikeSharp-enabled server:
 //
-// - Pushes the current player list (and team scores) to backend-server on player connect, disconnect
-//   and team switch, plus a heartbeat every 3 seconds so the backend can tell the server is alive.
+// - Pushes the current player list (and team scores) to backend-server on player connect, disconnect,
+//   team switch and death, and on round start, plus a heartbeat every 3 seconds so the backend can tell the server is alive.
 //   Every message carries the full state, so a missed message is fixed by the next heartbeat.
 // - Sends a "match_end" message with the final scoreboard when a match ends (cs_win_panel_match).
 // - Runs MapStartCommands on every map start (per server type, e.g. endless warmup for vanilla).
@@ -37,7 +37,7 @@ public class BoelkStatusConfig : BasePluginConfig
 public class BoelkStatusPlugin : BasePlugin, IPluginConfig<BoelkStatusConfig>
 {
     public override string ModuleName => "BoelkStatus";
-    public override string ModuleVersion => "0.6.0";
+    public override string ModuleVersion => "0.7.0";
     public override string ModuleDescription => "Reports players, results and a heartbeat to the boelk-lan backend";
 
     public BoelkStatusConfig Config { get; set; } = new();
@@ -182,6 +182,24 @@ public class BoelkStatusPlugin : BasePlugin, IPluginConfig<BoelkStatusConfig>
         return HookResult.Continue;
     }
 
+    // Who is alive: right away instead of with the next heartbeat (one frame later, once it took effect)
+    [GameEventHandler]
+    public HookResult OnPlayerDeath(EventPlayerDeath e, GameEventInfo info)
+    {
+        Server.NextFrame(() => Send("death"));
+        return HookResult.Continue;
+    }
+
+    [GameEventHandler]
+    public HookResult OnRoundStart(EventRoundStart e, GameEventInfo info)
+    {
+        Server.NextFrame(() => Send("round_start"));
+        return HookResult.Continue;
+    }
+
+    // LifeState, not Health: a player who joined a team but never spawned has a pawn with 100 health while dead
+    static bool IsAlive(CCSPlayerController p) => p.PlayerPawn.Value?.LifeState == (byte)LifeState_t.LIFE_ALIVE;
+
     // End-of-match scoreboard (shown on the win panel), final scores and stats.
     [GameEventHandler]
     public HookResult OnMatchEnd(EventCsWinPanelMatch e, GameEventInfo info)
@@ -210,6 +228,7 @@ public class BoelkStatusPlugin : BasePlugin, IPluginConfig<BoelkStatusConfig>
                     name = p.PlayerName,
                     team = p.Team.ToString(),
                     isBot = p.IsBot,
+                    alive = IsAlive(p),
                     ping = p.Ping,
                     score = p.Score,
                     mvps = p.MVPs,
