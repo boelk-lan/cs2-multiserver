@@ -94,7 +94,8 @@ CounterStrikeSharpHelper::installCounterStrikeSharp () {
 #
 # Pinned to PUGSHARP_VERSION: PugSharp's own DLLs are then replaced by a build of the same
 # version's source with PugSharp/knife-round.patch applied (match config "knife_round": true -
-# a knife round instead of team 1 picking the side). Needs dotnet (like BoelkStatus) and git
+# a knife round instead of team 1 picking the side; "bot_match": true - debug option, bots play
+# the match by themselves). Needs dotnet (like BoelkStatus) and git
 # (for git apply). If that build fails, the stock release runs, without knife round.
 # To update PugSharp: bump the version and make the patch apply to its source again.
 PUGSHARP_VERSION=v0.1.19-beta
