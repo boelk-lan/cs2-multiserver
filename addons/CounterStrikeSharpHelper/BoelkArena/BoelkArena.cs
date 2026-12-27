@@ -201,6 +201,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     void Match()
     {
         if (_arenas.Count == 0) return; // map not set up yet
+        if (!RoundRunning()) return;
         CheckSpawns();
         CheckRefills();
         LearnSpots();
@@ -229,6 +230,27 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         }
         UpdateAllTags();
     }
+
+    int _roundStuck; // seconds
+
+    // CS2 sometimes goes back to warmup or never ends the freeze time, e.g. when the only player leaves and rejoins:
+    // everybody stands frozen in their duel. Neither happens in a running arena round, so start a new one.
+    bool RoundRunning()
+    {
+        if (GameRules() is not { } rules || !(rules.WarmupPeriod || rules.FreezePeriod) || !Utilities.GetPlayers().Any(IsPlaying))
+        {
+            _roundStuck = 0;
+            return true;
+        }
+        if (++_roundStuck % 5 == 3) // again 5 seconds later if that didn't help
+        {
+            Logger.LogWarning("BoelkArena: the round is stuck (warmup: {Warmup}, freeze time: {Freeze}), restarting it", rules.WarmupPeriod, rules.FreezePeriod);
+            Server.ExecuteCommand("mp_warmuptime 0; mp_freezetime 0; mp_warmup_end; mp_restartgame 1");
+        }
+        return false;
+    }
+
+    static CCSGameRules? GameRules() => Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules").FirstOrDefault()?.GameRules;
 
     // A duel player is still dead after the duel started (respawn didn't work): try again, and after 5 seconds give up on
     // the duel (both back to waiting, unrated) instead of leaving the other one standing alone forever
@@ -519,13 +541,17 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
             if (!p.IsValid) return;
             if (team <= CsTeam.Spectator)
                 Leave(p);
-            else if (DuelOf(p) == null && _waiting.All(w => w.Player != p))
-            {
-                _waiting.Add(new Waiter(p, null));
-                UpdateAllTags();
-            }
+            else
+                Wait(p);
         });
         return HookResult.Continue;
+    }
+
+    void Wait(CCSPlayerController p)
+    {
+        if (DuelOf(p) != null || _waiting.Any(w => w.Player == p)) return;
+        _waiting.Add(new Waiter(p, null));
+        UpdateAllTags();
     }
 
     [GameEventHandler]
@@ -536,7 +562,9 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         // Put new players straight into a team, so they join the waiting list
         AddTimer(1f, () =>
         {
-            if (p is { IsValid: true, IsHLTV: false } && p.Team == CsTeam.None) p.ChangeTeam(CsTeam.Terrorist);
+            if (p is not { IsValid: true, IsHLTV: false }) return;
+            if (p.Team == CsTeam.None) p.ChangeTeam(CsTeam.Terrorist);
+            else if (IsPlaying(p)) Wait(p); // rejoined: CS2 puts them back into their old team without a team event
         }, TimerFlags.STOP_ON_MAPCHANGE);
         AddTimer(4f, () => { if (p is { IsValid: true, IsBot: false, IsHLTV: false }) PrintHelp(p); }, TimerFlags.STOP_ON_MAPCHANGE);
         return HookResult.Continue;
@@ -705,7 +733,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     // CS2 hides center popups again every second unless the game is "restarting" (workaround from FlashingHtmlHudFix)
     static void SetGameRestart(bool on)
     {
-        var rules = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules").FirstOrDefault()?.GameRules;
+        var rules = GameRules();
         if (rules != null) rules.GameRestart = on && rules.RestartRoundTime < Server.CurrentTime;
     }
 
