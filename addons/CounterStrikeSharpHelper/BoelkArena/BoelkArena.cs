@@ -685,6 +685,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         public Menu Menu = menu;
         public PlayerButtons? Held; // buttons down in the last tick, so a key counts once per press; null = not shown yet
         public float LastInput, ShownAt;
+        public bool Active; // takes input; gray until then
     }
 
     const float MenuInputDelay = 1f; // no input right after it pops up: people are often still moving from their duel
@@ -757,7 +758,12 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
             var buttons = p.Pawn.Value?.MovementServices != null ? p.Buttons : 0;
             // First tick: whatever is held right now isn't meant for the menu
             if (open.Held == null) open.ShownAt = Server.CurrentTime;
-            var pressed = Server.CurrentTime - open.ShownAt < MenuInputDelay ? 0 : buttons & ~(open.Held ?? buttons);
+            if (!open.Active && Server.CurrentTime - open.ShownAt >= MenuInputDelay)
+            {
+                open.Active = true;
+                p.ExecuteClientCommand("play sounds/ui/buttonclick");
+            }
+            var pressed = open.Active ? buttons & ~(open.Held ?? buttons) : 0;
             if (open.Held == null || pressed != 0) open.LastInput = Server.CurrentTime;
             open.Held = buttons;
 
@@ -771,20 +777,21 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
             else if (pressed.HasFlag(PlayerButtons.Moveleft) || Server.CurrentTime - open.LastInput > MenuIdleSeconds)
                 CloseMenu(p);
 
-            if (_menus.GetValueOrDefault(slot) == open) p.PrintToCenterHtml(Render(open.Menu), 1);
+            if (_menus.GetValueOrDefault(slot) == open) p.PrintToCenterHtml(Render(open.Menu, open.Active), 1);
         }
         if (_menus.Count == 0 && _intros.Count == 0) SetGameRestart(false);
     }
 
-    static string Render(Menu menu)
+    static string Render(Menu menu, bool active)
     {
         const int visible = 5; // more don't fit into the popup
-        const string yellow = "<font color='#ffd700'>";
+        var yellow = active ? "<font color='#ffd700'>" : "<font color='#888888'>";
         var first = Math.Clamp(menu.Position - visible / 2, 0, Math.Max(0, menu.Options.Count - visible));
         var lines = menu.Options.Skip(first).Take(visible)
-            .Select((o, i) => first + i == menu.Position ? $"{yellow}&gt;</font> {o.Label()}" : o.Label());
-        return $"{menu.Title} {menu.Position + 1}/{menu.Options.Count}<br><font class='fontSize-s'>{yellow}W/S</font> move, " +
+            .Select((o, i) => active && first + i == menu.Position ? $"{yellow}&gt;</font> {o.Label()}" : o.Label());
+        var html = $"{menu.Title} {menu.Position + 1}/{menu.Options.Count}<br><font class='fontSize-s'>{yellow}W/S</font> move, " +
             $"{yellow}D</font> {menu.Action}, {yellow}A</font> {(menu.Back == null ? "close" : "back")}<br>{string.Join("<br>", lines)}</font>";
+        return active ? html : $"<font color='#888888'>{html}</font>";
     }
 
     // ---------------------------------------------------------------- custom weapon (!weapon)
