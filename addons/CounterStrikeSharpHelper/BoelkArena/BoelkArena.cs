@@ -684,9 +684,10 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         public CCSPlayerController Player = player;
         public Menu Menu = menu;
         public PlayerButtons? Held; // buttons down in the last tick, so a key counts once per press; null = not shown yet
-        public float LastInput;
+        public float LastInput, ShownAt;
     }
 
+    const float MenuInputDelay = 1f; // no input right after it pops up: people are often still moving from their duel
     const float MenuIdleSeconds = 20f; // then it closes by itself, so nobody waits for an absent opponent
     readonly Dictionary<int, OpenedMenu> _menus = new(); // player slot -> their menu
 
@@ -755,7 +756,8 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
 
             var buttons = p.Pawn.Value?.MovementServices != null ? p.Buttons : 0;
             // First tick: whatever is held right now isn't meant for the menu
-            var pressed = buttons & ~(open.Held ?? buttons);
+            if (open.Held == null) open.ShownAt = Server.CurrentTime;
+            var pressed = Server.CurrentTime - open.ShownAt < MenuInputDelay ? 0 : buttons & ~(open.Held ?? buttons);
             if (open.Held == null || pressed != 0) open.LastInput = Server.CurrentTime;
             open.Held = buttons;
 
