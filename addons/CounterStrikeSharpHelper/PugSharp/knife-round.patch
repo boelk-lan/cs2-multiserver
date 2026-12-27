@@ -1450,7 +1450,7 @@ index 9d24e3e..6b72a23 100644
      {
          _Logger.LogInformation("Toggle TeamSides");
 diff --git a/PugSharp/Application.cs b/PugSharp/Application.cs
-index 35bcf69..7267638 100644
+index 35bcf69..dab8b5c 100644
 --- a/PugSharp/Application.cs
 +++ b/PugSharp/Application.cs
 @@ -125,16 +125,23 @@ public class Application : IApplication
@@ -1487,12 +1487,14 @@ index 35bcf69..7267638 100644
          {
              _ = CheckMatchPlayerTeamAsync(eventPlayerTeam.Userid, eventPlayerTeam.Team);
          }
-@@ -341,11 +349,58 @@ public class Application : IApplication
+@@ -341,11 +349,71 @@ public class Application : IApplication
          return HookResult.Continue;
      }
  
 +    // Map and side menu: W/S move, D votes (E would also open CS2's buy menu). Buttons held per slot, so a key counts once per press
 +    private readonly Dictionary<int, PlayerButtons> _HeldButtons = new();
++    private const int _MenuInputDelayMs = 1000; // no input right after it pops up: people are often still moving
++    private long _MenuOpenedAt; // 0 = closed
 +
 +    private void OnTickMenu()
 +    {
@@ -1500,6 +1502,7 @@ index 35bcf69..7267638 100644
 +        if (_Match?.MenuOpen != true)
 +        {
 +            _HeldButtons.Clear();
++            _MenuOpenedAt = 0;
 +            return;
 +        }
 +
@@ -1517,12 +1520,22 @@ index 35bcf69..7267638 100644
 +            return;
 +        }
 +
++        if (_MenuOpenedAt == 0)
++        {
++            _MenuOpenedAt = Environment.TickCount64;
++        }
++
++        var acceptsInput = Environment.TickCount64 - _MenuOpenedAt >= _MenuInputDelayMs;
 +        foreach (var player in Utilities.GetPlayers().Where(p => !p.IsBot && !p.IsHLTV && p.Pawn.Value?.MovementServices != null))
 +        {
 +            var buttons = player.Buttons;
 +            // First tick: whatever is held right now isn't meant for the menu
 +            var pressed = buttons & ~_HeldButtons.GetValueOrDefault(player.Slot, buttons);
 +            _HeldButtons[player.Slot] = buttons;
++            if (!acceptsInput)
++            {
++                continue;
++            }
 +
 +            var step = pressed.HasFlag(PlayerButtons.Forward) ? -1 : pressed.HasFlag(PlayerButtons.Back) ? 1 : 0;
 +            var select = pressed.HasFlag(PlayerButtons.Moveright);
@@ -1547,7 +1560,7 @@ index 35bcf69..7267638 100644
  
              _Dispatcher.NextFrame(() =>
              {
-@@ -392,6 +447,14 @@ public class Application : IApplication
+@@ -392,6 +460,14 @@ public class Application : IApplication
              return HookResult.Continue;
          }
  
@@ -1562,7 +1575,7 @@ index 35bcf69..7267638 100644
          if (_Match.CurrentState == MatchState.None)
          {
              return HookResult.Continue;
-@@ -402,12 +465,17 @@ public class Application : IApplication
+@@ -402,12 +478,17 @@ public class Application : IApplication
              _RoundStopwatch.Stop();
              var teamEntities = Utilities.FindAllEntitiesByDesignerName<CCSTeam>("cs_team_manager");
  
@@ -1581,7 +1594,7 @@ index 35bcf69..7267638 100644
  
                  playerStats.ContributionScore = player.Score;
              }
-@@ -437,6 +505,14 @@ public class Application : IApplication
+@@ -437,6 +518,14 @@ public class Application : IApplication
                  RoundTime = (int)_RoundStopwatch.Elapsed.TotalSeconds,
              });
  
@@ -1596,7 +1609,7 @@ index 35bcf69..7267638 100644
              var backupDir = Path.Combine(PugSharpDirectory, "Backup");
              if (!Directory.Exists(backupDir))
              {
-@@ -447,24 +523,6 @@ public class Application : IApplication
+@@ -447,24 +536,6 @@ public class Application : IApplication
  
              using var configWriteStream = File.Open(configFileName, FileMode.Create);
              JsonSerializer.Serialize(configWriteStream, _Match.MatchInfo);
@@ -1621,7 +1634,7 @@ index 35bcf69..7267638 100644
          }
  
          return HookResult.Continue;
-@@ -493,7 +551,7 @@ public class Application : IApplication
+@@ -493,7 +564,7 @@ public class Application : IApplication
              return HookResult.Continue;
          }
  
@@ -1630,7 +1643,7 @@ index 35bcf69..7267638 100644
          mvpStats.Mvp = true;
  
          // Report MVP
-@@ -506,7 +564,7 @@ public class Application : IApplication
+@@ -506,7 +577,7 @@ public class Application : IApplication
              new ApiPlayer
              {
                  UserId = mvp.UserId.Value,
@@ -1639,7 +1652,7 @@ index 35bcf69..7267638 100644
                  IsBot = mvp.IsBot,
                  Name = mvp.PlayerName,
                  Side = mvp.TeamNum,
-@@ -544,14 +602,17 @@ public class Application : IApplication
+@@ -544,14 +615,17 @@ public class Application : IApplication
              return HookResult.Continue;
          }
  
@@ -1661,7 +1674,7 @@ index 35bcf69..7267638 100644
          {
              return HookResult.Continue;
          }
-@@ -562,10 +623,7 @@ public class Application : IApplication
+@@ -562,10 +636,7 @@ public class Application : IApplication
          var weapon = eventPlayerHurt.Weapon;
          var isUtility = CounterStrikeSharpExtensions.IsUtility(weapon);
  
@@ -1673,7 +1686,7 @@ index 35bcf69..7267638 100644
  
          // Don't count friendlydamage
          if (attackerSide != victimSide)
-@@ -620,7 +678,7 @@ public class Application : IApplication
+@@ -620,7 +691,7 @@ public class Application : IApplication
              var isHeadshot = eventPlayerDeath.Headshot;
              var isClutcher = false; // TODO
  
@@ -1682,7 +1695,7 @@ index 35bcf69..7267638 100644
  
              victimStats.Dead = true;
  
-@@ -634,7 +692,7 @@ public class Application : IApplication
+@@ -634,7 +705,7 @@ public class Application : IApplication
              {
                  if (attacker != null && attacker.IsValid)
                  {
@@ -1691,7 +1704,7 @@ index 35bcf69..7267638 100644
  
                      if (attackerSide == victimSide)
                      {
-@@ -694,14 +752,8 @@ public class Application : IApplication
+@@ -694,14 +765,8 @@ public class Application : IApplication
                              }
                          }
  
@@ -1708,7 +1721,7 @@ index 35bcf69..7267638 100644
                          {
                              attackerStats.KnifeKills++;
                          }
-@@ -716,7 +768,7 @@ public class Application : IApplication
+@@ -716,7 +781,7 @@ public class Application : IApplication
                      // Assists should only count towards opposite team
                      if (!friendlyFire)
                      {
@@ -1717,7 +1730,7 @@ index 35bcf69..7267638 100644
  
                          // You cannot flash-assist and regular-assist for the same kill.
                          if (assistedFlash)
-@@ -784,7 +836,7 @@ public class Application : IApplication
+@@ -784,7 +849,7 @@ public class Application : IApplication
          const double requieredenemiesFlashedDuration = 2.5;
          if (eventPlayerBlind.BlindDuration >= requieredenemiesFlashedDuration)
          {
@@ -1726,7 +1739,7 @@ index 35bcf69..7267638 100644
  
              if (isFriendlyFire)
              {
-@@ -818,7 +870,7 @@ public class Application : IApplication
+@@ -818,7 +883,7 @@ public class Application : IApplication
              return HookResult.Continue;
          }
  
@@ -1735,7 +1748,7 @@ index 35bcf69..7267638 100644
          planterStats.BombPlanted = true;
  
          return HookResult.Continue;
-@@ -842,7 +894,7 @@ public class Application : IApplication
+@@ -842,7 +907,7 @@ public class Application : IApplication
              return HookResult.Continue;
          }
  
@@ -1744,7 +1757,7 @@ index 35bcf69..7267638 100644
          defuserStats.BombDefused = true;
  
          return HookResult.Continue;
-@@ -1074,6 +1126,53 @@ public class Application : IApplication
+@@ -1074,6 +1139,53 @@ public class Application : IApplication
          player).ConfigureAwait(false);
      }
  
@@ -1798,7 +1811,7 @@ index 35bcf69..7267638 100644
      [ConsoleCommand("css_crm", "Create a match without predefined config")]
      [ConsoleCommand("ps_crm", "Create a match without predefined config")]
      [ConsoleCommand("css_creatematch", "Create a match without predefined config")]
-@@ -1805,6 +1904,24 @@ public class Application : IApplication
+@@ -1805,6 +1917,24 @@ public class Application : IApplication
          player);
      }
  
@@ -1823,7 +1836,7 @@ index 35bcf69..7267638 100644
      [ConsoleCommand("css_switch", "Vote to switch the current team")]
      [ConsoleCommand("ps_switch", "Vote to switch the current team")]
      public void OnCommandSwitch(CCSPlayerController? player, CommandInfo command)
-@@ -1909,12 +2026,21 @@ public class Application : IApplication
+@@ -1909,12 +2039,21 @@ public class Application : IApplication
          await Task.Delay(_ConfigLoadDelay, _CancellationTokenSource.Token).ConfigureAwait(false);
          while (await _ConfigTimer.WaitForNextTickAsync(_CancellationTokenSource.Token).ConfigureAwait(false))
          {
@@ -1846,7 +1859,7 @@ index 35bcf69..7267638 100644
  
                          if (!Utilities.GetPlayers().Exists(x => !x.IsBot && !x.IsHLTV))
                          {
-@@ -1980,7 +2106,9 @@ public class Application : IApplication
+@@ -1980,7 +2119,9 @@ public class Application : IApplication
          _CsServer.UpdateConvar("mp_maxrounds", _Match.MatchInfo.Config.MaxRounds);
  
          // Compare with not equals to support initial state with current teamsite none
@@ -1857,7 +1870,7 @@ index 35bcf69..7267638 100644
          var ctTeam = _Match.GetOtherTeam(tTeam);
  
          // Set CT Site Names
-@@ -2029,9 +2157,17 @@ public class Application : IApplication
+@@ -2029,9 +2170,17 @@ public class Application : IApplication
          StopMatch();
      }
  
@@ -1877,7 +1890,7 @@ index 35bcf69..7267638 100644
  
          _ApiProvider.ClearApiProviders();
  
-@@ -2060,9 +2196,14 @@ public class Application : IApplication
+@@ -2060,9 +2209,14 @@ public class Application : IApplication
          _Match?.Dispose();
      }
  
