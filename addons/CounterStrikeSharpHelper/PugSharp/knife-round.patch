@@ -37,7 +37,7 @@ index 5fa2bdf..db6e6fe 100644
  
      void ShowMenu(string title, IEnumerable<MenuOption> menuOptions);
 diff --git a/PugSharp.Match.Tests/MatchTests.cs b/PugSharp.Match.Tests/MatchTests.cs
-index da66192..cc36f23 100644
+index da66192..c3cec01 100644
 --- a/PugSharp.Match.Tests/MatchTests.cs
 +++ b/PugSharp.Match.Tests/MatchTests.cs
 @@ -48,6 +48,55 @@ public class MatchTests
@@ -107,7 +107,7 @@ index da66192..cc36f23 100644
          PauseUnpauseMatch(csServer, match, player1);
      }
  
-@@ -131,6 +180,358 @@ public class MatchTests
+@@ -131,6 +180,381 @@ public class MatchTests
      }
  
  
@@ -463,10 +463,33 @@ index da66192..cc36f23 100644
 +        Assert.Equal(MatchState.MatchRunning, match.CurrentState);
 +    }
 +
++    [Fact]
++    public void PlayerLeavesInLastRoundTest()
++    {
++        MatchConfig config = CreateExampleConfig(new List<string> { "de_dust2" });
++        var serviceProvider = CreateTestProvider();
++        var matchPlayers = new List<IPlayer>();
++        var csServer = serviceProvider.GetRequiredService<ICsServer>();
++        csServer.LoadAllPlayers().Returns(matchPlayers);
++        var match = serviceProvider.GetRequiredService<MatchFactory>().CreateMatch(config);
++        IPlayer player1 = CreatePlayerSub(0, 0);
++        IPlayer player2 = CreatePlayerSub(1, 1);
++        ConnectPlayers(matchPlayers, match, player1, player2);
++        SetPlayersReady(match, player1, player2, MatchState.TeamVote);
++        VoteTeam(csServer, config, match, player1, player2, player1);
++
++        match.SetPlayerDisconnected(player2);
++        Assert.Equal(MatchState.MatchPaused, match.CurrentState);
++        Assert.True(match.IsLive);
++        match.CompleteMap(13, 5);
++        Assert.Equal(MatchState.MatchCompleted, match.CurrentState);
++        Assert.Equal(18, match.MatchInfo.CurrentMap.Team1Points + match.MatchInfo.CurrentMap.Team2Points);
++    }
++
      private static void PauseUnpauseMatch(ICsServer csServer, Match match, IPlayer player1)
      {
          match.SetPlayerDisconnected(player1);
-@@ -158,28 +559,14 @@ public class MatchTests
+@@ -158,28 +582,14 @@ public class MatchTests
          Assert.Equal(MatchState.MatchRunning, match.CurrentState);
      }
  
@@ -539,7 +562,7 @@ index 0000000..8fe04a4
 +    public bool IsDone(DateTime now) => (now - start).TotalSeconds >= _Spin + _WinnerSeconds;
 +}
 diff --git a/PugSharp.Match/Match.cs b/PugSharp.Match/Match.cs
-index 9d24e3e..555d5af 100644
+index 9d24e3e..c102d41 100644
 --- a/PugSharp.Match/Match.cs
 +++ b/PugSharp.Match/Match.cs
 @@ -23,7 +23,7 @@ public class Match : IDisposable
@@ -605,7 +628,12 @@ index 9d24e3e..555d5af 100644
              .OnExit(StopReadyReminder);
  
          _MatchStateMachine.Configure(MatchState.MatchStarting)
-@@ -166,16 +175,9 @@ public class Match : IDisposable
+@@ -162,20 +171,14 @@ public class Match : IDisposable
+         _MatchStateMachine.Configure(MatchState.MatchPaused)
+             .PermitIf(MatchCommand.ConnectPlayer, MatchState.MatchRunning, AllPlayersAreConnected)
+             .PermitIf(MatchCommand.Unpause, MatchState.MatchRunning, AllTeamsUnpaused)
++            .Permit(MatchCommand.CompleteMap, MatchState.MapCompleted)
+             .OnEntry(PauseMatch)
              .OnExit(UnpauseMatch);
  
          _MatchStateMachine.Configure(MatchState.RestoreMatch)
@@ -625,7 +653,7 @@ index 9d24e3e..555d5af 100644
  
          _MatchStateMachine.Configure(MatchState.MapCompleted)
              .PermitIf(MatchCommand.CompleteMatch, MatchState.MatchCompleted, AllMapsArePlayed)
-@@ -287,9 +289,28 @@ public class Match : IDisposable
+@@ -287,9 +290,28 @@ public class Match : IDisposable
          // Load live config
          _CsServer.LoadAndExecuteConfig("live.cfg");
  
@@ -654,7 +682,7 @@ index 9d24e3e..555d5af 100644
          string prefix = $"PugSharp_Match_{MatchInfo.Config.MatchId}";
          _CsServer.SetupRoundBackup(prefix);
  
-@@ -297,12 +318,6 @@ public class Match : IDisposable
+@@ -297,12 +319,6 @@ public class Match : IDisposable
          var demoFileName = $"PugSharp_Match_{MatchInfo.Config.MatchId}_{formattedDateTime}";
          string demoDirectory = Path.Combine(_CsServer.GameDirectory, "csgo", "PugSharp", "Demo");
          MatchInfo.DemoFile = _CsServer.StartDemoRecording(demoDirectory, demoFileName);
@@ -667,7 +695,7 @@ index 9d24e3e..555d5af 100644
      }
  
      private void SendMapResults()
-@@ -630,16 +645,7 @@ public class Match : IDisposable
+@@ -630,16 +646,7 @@ public class Match : IDisposable
  
      private void MatchLive()
      {
@@ -685,7 +713,7 @@ index 9d24e3e..555d5af 100644
      }
  
      private void OnMatchStateChanged(StateMachine<MatchState, MatchCommand>.Transition transition)
-@@ -656,18 +662,29 @@ public class Match : IDisposable
+@@ -656,18 +663,29 @@ public class Match : IDisposable
      private void VoteTimer_Elapsed(object? sender, System.Timers.ElapsedEventArgs e)
      {
          _VoteTimer.Stop();
@@ -726,7 +754,7 @@ index 9d24e3e..555d5af 100644
      }
  
      private void ReadyReminderTimer_Elapsed(object? sender, System.Timers.ElapsedEventArgs e)
-@@ -718,6 +735,176 @@ public class Match : IDisposable
+@@ -718,6 +736,176 @@ public class Match : IDisposable
          });
      }
  
@@ -903,7 +931,7 @@ index 9d24e3e..555d5af 100644
      public string CreateDotGraph()
      {
          return UmlDotGraph.Format(_MatchStateMachine.GetInfo());
-@@ -729,17 +916,26 @@ public class Match : IDisposable
+@@ -729,17 +917,26 @@ public class Match : IDisposable
          {
              var playedMaps = MatchInfo.MatchMaps.Select(x => x.MapName).Where(x => !string.IsNullOrEmpty(x));
              _MapsToSelect = MatchInfo.Config.Maplist.Except(playedMaps!, StringComparer.Ordinal).Select(x => new Vote(x)).ToList();
@@ -936,7 +964,7 @@ index 9d24e3e..555d5af 100644
          // If only one map is configured
          if (MatchInfo.Config.Maplist.Count == 1)
          {
-@@ -748,87 +944,352 @@ public class Match : IDisposable
+@@ -748,87 +945,355 @@ public class Match : IDisposable
              return;
          }
  
@@ -948,24 +976,24 @@ index 9d24e3e..555d5af 100644
 +        _VoteTimer.Start();
 +        ShowMapMenus();
 +    }
-+
-+    private string MapLabel(string map) => MatchInfo.Config.MapNames.TryGetValue(map, out var name) ? name : map;
-+
-+    private bool HasVotedForMap(IPlayer player) => _MapsToSelect.Any(m => m.Votes.Any(v => v.SteamID == player.SteamID));
  
 -        _MapsToSelect.ForEach(m => m.Votes.Clear());
++    private string MapLabel(string map) => MatchInfo.Config.MapNames.TryGetValue(map, out var name) ? name : map;
+ 
+-        var mapOptions = new List<MenuOption>();
++    private bool HasVotedForMap(IPlayer player) => _MapsToSelect.Any(m => m.Votes.Any(v => v.SteamID == player.SteamID));
+ 
+-        for (int i = 0; i < _MapsToSelect.Count; i++)
 +    /// <summary>
 +    /// The map or side menu is on screen
 +    /// </summary>
 +    public bool MenuOpen => CurrentState == MatchState.MapVote || (CurrentState == MatchState.TeamVote && _KnifeRound == KnifeRoundState.None);
- 
--        var mapOptions = new List<MenuOption>();
++
 +    /// <summary>
 +    /// The menu takes input. It's gray for a moment first, so that nobody votes by still moving
 +    /// </summary>
 +    public bool MenuActive { get; private set; }
- 
--        for (int i = 0; i < _MapsToSelect.Count; i++)
++
 +    public void ActivateMenu()
 +    {
 +        MenuActive = true;
@@ -1001,13 +1029,14 @@ index 9d24e3e..555d5af 100644
 +            SideMenuInput(player, step, select);
 +            return;
 +        }
-+
+ 
+-        GetOtherTeam(_CurrentMatchTeamToVote!).PrintToChat(_TextHelper.GetText(nameof(Resources.PugSharp_Match_WaitForOtherTeam)));
 +        if (CurrentState != MatchState.MapVote || _MapWheel != null || HasVotedForMap(player) || !AllMatchPlayers.Any(p => p.Player.SteamID == player.SteamID))
 +        {
 +            return;
 +        }
  
--        GetOtherTeam(_CurrentMatchTeamToVote!).PrintToChat(_TextHelper.GetText(nameof(Resources.PugSharp_Match_WaitForOtherTeam)));
+-        _VoteTimer.Start();
 +        var position = (_MenuPosition.GetValueOrDefault(player.SteamID) + step + _MapsToSelect.Count) % _MapsToSelect.Count;
 +        _MenuPosition[player.SteamID] = position;
 +        if (select)
@@ -1019,8 +1048,7 @@ index 9d24e3e..555d5af 100644
 +                return;
 +            }
 +        }
- 
--        _VoteTimer.Start();
++
 +        ShowMapMenus();
      }
  
@@ -1047,9 +1075,10 @@ index 9d24e3e..555d5af 100644
 +            var first = Math.Clamp(position - (visibleMaps / 2), 0, Math.Max(0, _MapsToSelect.Count - visibleMaps));
 +            var lines = _MapsToSelect.Skip(first).Take(visibleMaps).Select((map, i) => MenuActive && first + i == position ? $"{yellow}&gt; {Label(map)}</font>" : Label(map));
 +            player.ShowPopup(GrayUntilActive($"<font class='fontSize-l'>Vote for a map {position + 1}/{_MapsToSelect.Count} ({seconds})</font><br><font class='fontSize-sm'>{yellow}W/S</font> move, {yellow}D</font> vote</font><br><font class='fontSize-ml'>{string.Join("<br>", lines)}</font>"));
-+        }
+         }
 +    }
-+
+ 
+-        if (_MapsToSelect == null)
 +    private void SpinMapWheel()
 +    {
 +        _VoteTimer.Stop();
@@ -1059,9 +1088,8 @@ index 9d24e3e..555d5af 100644
 +        if (entries.Length == 0)
 +        {
 +            entries = _MapsToSelect.Select(m => (m.Name, (string?)null)).ToArray();
-         }
- 
--        if (_MapsToSelect == null)
++        }
++
 +        Random.Shared.Shuffle(entries);
 +        _MapWheel = new MapWheel(entries, Random.Shared.Next(entries.Length), DateTime.UtcNow);
 +    }
@@ -1085,16 +1113,16 @@ index 9d24e3e..555d5af 100644
 +
 +        const string yellow = "<font color='#ffd700'>";
 +        string Label((string Map, string? Player) entry) => System.Net.WebUtility.HtmlEncode(MapLabel(entry.Map) + (string.IsNullOrEmpty(entry.Player) ? string.Empty : $" - {entry.Player}"));
- 
--        //Only ban map if there is more than one
--        if (_MapsToSelect.Count > 1)
++
 +        var position = _MapWheel.Position(now);
 +        var html = _MapWheel.HasStopped(now)
 +            ? $"<font class='fontSize-xl'>{yellow}{System.Net.WebUtility.HtmlEncode(MapLabel(_MapWheel.Winner))}</font><br>wins!</font>"
 +            : $"<font class='fontSize-l'>{Label(_MapWheel[position - 2])}<br>{Label(_MapWheel[position - 1])}<br>{yellow}&gt; {Label(_MapWheel[position])} &lt;</font><br>{Label(_MapWheel[position + 1])}<br>{Label(_MapWheel[position + 2])}</font>";
 +        DoForAll(AllMatchPlayers.Select(p => p.Player), p => p.ShowPopup(html));
 +    }
-+
+ 
+-        //Only ban map if there is more than one
+-        if (_MapsToSelect.Count > 1)
 +    private void SelectMap()
 +    {
 +        _VoteTimer.Stop();
@@ -1106,14 +1134,14 @@ index 9d24e3e..555d5af 100644
 -            _MapsToSelect.ForEach(x => x.Votes.Clear());
 +            _CsServer.PrintToChatAll($"The match will be played on {MapLabel(_MapWheel.Winner)}.");
 +        }
- 
--            _CsServer.PrintToChatAll(_TextHelper.GetText(nameof(Resources.PugSharp_Match_BannedMap), mapToBan!.Name, _CurrentMatchTeamToVote!.TeamConfig.Name));
--            _ = _ApiProvider.MapVetoedAsync(new MapVetoedParams(MatchInfo.Config.MatchId, mapToBan.Name, team), CancellationToken.None);
++
 +        _MapWheel = null;
 +        _MapsToSelect = MatchInfo.Config.Maplist.Select(x => new Vote(x)).ToList();
 +        _ = _ApiProvider.MapPickedAsync(new MapPickedParams(MatchInfo.Config.MatchId, MatchInfo.CurrentMap.MapName, 1, "team1"), CancellationToken.None);
 +    }
-+
+ 
+-            _CsServer.PrintToChatAll(_TextHelper.GetText(nameof(Resources.PugSharp_Match_BannedMap), mapToBan!.Name, _CurrentMatchTeamToVote!.TeamConfig.Name));
+-            _ = _ApiProvider.MapVetoedAsync(new MapVetoedParams(MatchInfo.Config.MatchId, mapToBan.Name, team), CancellationToken.None);
 +    // boelk-lan bot match: called every 10 s, also during the match in case something kicked the bots
 +    public void FillWithBots()
 +    {
@@ -1184,6 +1212,9 @@ index 9d24e3e..555d5af 100644
 +        _KnifeRound = KnifeRoundState.Starting;
 +        _CsServer.PrintToChatAll("Knife round! The winning team chooses its side. Type !skip to skip it.");
 +    }
++
++    // A pause (e.g. somebody left) only starts in the next freeze time: the round until then still counts, it may be the last
++    public bool IsLive => CurrentState is MatchState.MatchRunning or MatchState.MatchPaused;
 +
 +    public bool KnifeRoundLive => CurrentState == MatchState.TeamVote && _KnifeRound == KnifeRoundState.Live;
 +
@@ -1324,7 +1355,7 @@ index 9d24e3e..555d5af 100644
          _Logger.LogInformation("Set selected teamsite to {StartTeam}. Voted by {Team}", startTeam, _CurrentMatchTeamToVote!.TeamConfig.Name);
  
          if (_CurrentMatchTeamToVote!.CurrentTeamSide != startTeam)
-@@ -851,11 +1312,6 @@ public class Match : IDisposable
+@@ -851,11 +1316,6 @@ public class Match : IDisposable
          return team == MatchInfo.MatchTeam1 ? MatchInfo.MatchTeam2 : MatchInfo.MatchTeam1;
      }
  
@@ -1336,7 +1367,7 @@ index 9d24e3e..555d5af 100644
      private void SwitchVotingTeam()
      {
          if (_CurrentMatchTeamToVote == null)
-@@ -883,10 +1339,20 @@ public class Match : IDisposable
+@@ -883,10 +1343,20 @@ public class Match : IDisposable
  
      private bool AllPlayersAreReady()
      {
@@ -1360,7 +1391,7 @@ index 9d24e3e..555d5af 100644
      }
  
      private bool AllTeamsUnpaused() => !MatchInfo.MatchTeam1.IsPaused && !MatchInfo.MatchTeam2.IsPaused;
-@@ -920,17 +1386,6 @@ public class Match : IDisposable
+@@ -920,17 +1390,6 @@ public class Match : IDisposable
          _CsServer.PrintToChatAll(_TextHelper.GetText(nameof(Resources.PugSharp_Match_RemindReady)));
      }
  
@@ -1378,7 +1409,7 @@ index 9d24e3e..555d5af 100644
      private bool TryFireState(MatchCommand command)
      {
          if (_MatchStateMachine.CanFire(command))
-@@ -1111,9 +1566,6 @@ public class Match : IDisposable
+@@ -1111,9 +1570,6 @@ public class Match : IDisposable
  
          switch (CurrentState)
          {
@@ -1388,7 +1419,7 @@ index 9d24e3e..555d5af 100644
              case MatchState.MapVote:
              case MatchState.TeamVote:
              case MatchState.SwitchMap:
-@@ -1151,8 +1603,7 @@ public class Match : IDisposable
+@@ -1151,8 +1607,7 @@ public class Match : IDisposable
  
          var readyPlayers = MatchInfo.MatchTeam1.Players.Count(x => x.IsReady) + MatchInfo.MatchTeam2.Players.Count(x => x.IsReady);
  
@@ -1398,7 +1429,7 @@ index 9d24e3e..555d5af 100644
  
          if (matchPlayer.IsReady)
          {
-@@ -1201,58 +1652,10 @@ public class Match : IDisposable
+@@ -1201,58 +1656,10 @@ public class Match : IDisposable
          return Team.None;
      }
  
@@ -1459,7 +1490,7 @@ index 9d24e3e..555d5af 100644
          {
              player.PrintToChat(_TextHelper.GetText(nameof(Resources.PugSharp_Match_Error_NoTeamVoteExpected)));
              return false;
-@@ -1293,7 +1696,7 @@ public class Match : IDisposable
+@@ -1293,7 +1700,7 @@ public class Match : IDisposable
          player.PrintToChat(_TextHelper.GetText(nameof(Resources.PugSharp_Match_VotedForTeam), teamToVote.Name));
          player.Clan = string.Empty;
  
@@ -1468,7 +1499,7 @@ index 9d24e3e..555d5af 100644
          {
              TryFireState(MatchCommand.VoteTeam);
          }
-@@ -1322,6 +1725,18 @@ public class Match : IDisposable
+@@ -1322,6 +1729,18 @@ public class Match : IDisposable
          TryFireState(MatchCommand.Unpause);
      }
  
@@ -1488,7 +1519,7 @@ index 9d24e3e..555d5af 100644
      {
          _Logger.LogInformation("Toggle TeamSides");
 diff --git a/PugSharp/Application.cs b/PugSharp/Application.cs
-index 35bcf69..444c5d8 100644
+index 35bcf69..f8e1ae2 100644
 --- a/PugSharp/Application.cs
 +++ b/PugSharp/Application.cs
 @@ -125,16 +125,23 @@ public class Application : IApplication
@@ -1515,6 +1546,15 @@ index 35bcf69..444c5d8 100644
  
          _Plugin.RegisterEventHandler<EventServerCvar>(OnCvarChanged, HookMode.Pre);
  
+@@ -165,7 +172,7 @@ public class Application : IApplication
+             return HookResult.Continue;
+         }
+ 
+-        if (_Match.CurrentState == MatchState.MatchRunning)
++        if (_Match.IsLive)
+         {
+             var (CtScore, TScore) = _CsServer.LoadTeamsScore();
+             _Match.CompleteMap(TScore, CtScore);
 @@ -247,7 +254,8 @@ public class Application : IApplication
              return HookResult.Continue;
          }
@@ -1602,7 +1642,7 @@ index 35bcf69..444c5d8 100644
  
              _Dispatcher.NextFrame(() =>
              {
-@@ -392,6 +464,14 @@ public class Application : IApplication
+@@ -392,22 +464,35 @@ public class Application : IApplication
              return HookResult.Continue;
          }
  
@@ -1617,7 +1657,11 @@ index 35bcf69..444c5d8 100644
          if (_Match.CurrentState == MatchState.None)
          {
              return HookResult.Continue;
-@@ -402,12 +482,17 @@ public class Application : IApplication
+         }
+ 
+-        if (_Match.CurrentState == MatchState.MatchRunning)
++        if (_Match.IsLive)
+         {
              _RoundStopwatch.Stop();
              var teamEntities = Utilities.FindAllEntitiesByDesignerName<CCSTeam>("cs_team_manager");
  
@@ -1676,6 +1720,15 @@ index 35bcf69..444c5d8 100644
          }
  
          return HookResult.Continue;
+@@ -482,7 +557,7 @@ public class Application : IApplication
+             return HookResult.Continue;
+         }
+ 
+-        if (_Match.CurrentState != MatchState.MatchRunning)
++        if (!_Match.IsLive)
+         {
+             return HookResult.Continue;
+         }
 @@ -493,7 +568,7 @@ public class Application : IApplication
              return HookResult.Continue;
          }
@@ -1694,7 +1747,13 @@ index 35bcf69..444c5d8 100644
                  IsBot = mvp.IsBot,
                  Name = mvp.PlayerName,
                  Side = mvp.TeamNum,
-@@ -544,14 +619,17 @@ public class Application : IApplication
+@@ -539,19 +614,22 @@ public class Application : IApplication
+             return HookResult.Continue;
+         }
+ 
+-        if (_Match.CurrentState != MatchState.MatchRunning)
++        if (!_Match.IsLive)
+         {
              return HookResult.Continue;
          }
  
@@ -1728,6 +1787,15 @@ index 35bcf69..444c5d8 100644
  
          // Don't count friendlydamage
          if (attackerSide != victimSide)
+@@ -605,7 +680,7 @@ public class Application : IApplication
+             victim.InGameMoneyServices.Account = maxMoneyValue;
+         }
+ 
+-        if (_Match.CurrentState == MatchState.MatchRunning)
++        if (_Match.IsLive)
+         {
+             var victimSide = (TeamConstants)victim.TeamNum;
+ 
 @@ -620,7 +695,7 @@ public class Application : IApplication
              var isHeadshot = eventPlayerDeath.Headshot;
              var isClutcher = false; // TODO
@@ -1772,6 +1840,15 @@ index 35bcf69..444c5d8 100644
  
                          // You cannot flash-assist and regular-assist for the same kill.
                          if (assistedFlash)
+@@ -752,7 +821,7 @@ public class Application : IApplication
+             return HookResult.Continue;
+         }
+ 
+-        if (_Match.CurrentState != MatchState.MatchRunning)
++        if (!_Match.IsLive)
+         {
+             return HookResult.Continue;
+         }
 @@ -784,7 +853,7 @@ public class Application : IApplication
          const double requieredenemiesFlashedDuration = 2.5;
          if (eventPlayerBlind.BlindDuration >= requieredenemiesFlashedDuration)
@@ -1781,6 +1858,15 @@ index 35bcf69..444c5d8 100644
  
              if (isFriendlyFire)
              {
+@@ -807,7 +876,7 @@ public class Application : IApplication
+             return HookResult.Continue;
+         }
+ 
+-        if (_Match.CurrentState != MatchState.MatchRunning)
++        if (!_Match.IsLive)
+         {
+             return HookResult.Continue;
+         }
 @@ -818,7 +887,7 @@ public class Application : IApplication
              return HookResult.Continue;
          }
@@ -1790,6 +1876,15 @@ index 35bcf69..444c5d8 100644
          planterStats.BombPlanted = true;
  
          return HookResult.Continue;
+@@ -831,7 +900,7 @@ public class Application : IApplication
+             return HookResult.Continue;
+         }
+ 
+-        if (_Match.CurrentState != MatchState.MatchRunning)
++        if (!_Match.IsLive)
+         {
+             return HookResult.Continue;
+         }
 @@ -842,7 +911,7 @@ public class Application : IApplication
              return HookResult.Continue;
          }
@@ -1828,7 +1923,7 @@ index 35bcf69..444c5d8 100644
 +
 +            var matchInfo = JsonSerializer.Deserialize<MatchInfo>(File.ReadAllText(matchFile))!;
 +            var map = matchInfo.MatchMaps.Last(m => !string.IsNullOrEmpty(m.MapName)).MapName;
-+            var onMap = _Match.CurrentState is MatchState.MatchRunning or MatchState.MatchPaused && string.Equals(_Match.MatchInfo.CurrentMap.MapName, map, StringComparison.Ordinal);
++            var onMap = _Match.IsLive && string.Equals(_Match.MatchInfo.CurrentMap.MapName, map, StringComparison.Ordinal);
 +
 +            _Logger.LogInformation("Restoring match {MatchId} after round {Round} on {Map}", matchId, round, map);
 +            _Match.MatchFinalized -= OnMatchFinalized;
