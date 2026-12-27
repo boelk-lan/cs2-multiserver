@@ -43,6 +43,7 @@ using CounterStrikeSharp.API.Core.Attributes.Registration;
 using CounterStrikeSharp.API.Modules.Admin;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Timers;
+using CounterStrikeSharp.API.Modules.UserMessages;
 using CounterStrikeSharp.API.Modules.Utils;
 using Microsoft.Extensions.Logging;
 using Vector = CounterStrikeSharp.API.Modules.Utils.Vector;
@@ -155,10 +156,11 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
             _duels.Clear();
             _waiting.Clear();
             _menus.Clear();
+            _intros.Clear();
             AddTimer(1f, SetupMap, TimerFlags.STOP_ON_MAPCHANGE);
         });
         LoadRoundPrefs();
-        RegisterListener<Listeners.OnTick>(TickMenus);
+        RegisterListener<Listeners.OnTick>(TickPopups);
         // Matching runs every second (not as a one-shot timer after each change: those die on map
         // changes and left matching stuck). Waiting players get matched within a second.
         AddTimer(1f, Match, TimerFlags.REPEAT);
@@ -383,6 +385,21 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         if (duel.Type.Knife || weapon == null) p.GiveNamedItem("weapon_knife");
         if (duel.Secondary != null) p.GiveNamedItem(duel.Secondary);
         if (weapon != null) p.GiveNamedItem(weapon);
+        ClearDecals(p);
+        ShowIntro(p, duel.Other(p));
+    }
+
+    // Blood and bullet holes, only on this player's screen. The console commands for it need sv_cheats, this message doesn't
+    void ClearDecals(CCSPlayerController p)
+    {
+        if (p.IsBot) return;
+        try
+        {
+            using var message = UserMessage.FromId((int)EBaseGameEvents.GE_ClearWorldDecalsEvent);
+            message.SetUInt("flagstoclear", uint.MaxValue); // every kind
+            message.Send(p);
+        }
+        catch (Exception ex) { Logger.LogWarning("BoelkArena: could not clear the decals: {Error}", ex.Message); } // e.g. changed by a CS2 update
     }
 
     static void SetVisible(CCSPlayerPawn pawn, bool visible)
@@ -422,7 +439,12 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         }
         if (IsPlaying(loser)) _waiting.Add(new Waiter(loser, null));
         _lastLoser = loser;
-        if (rated) ReportDuel(winner, loser, duel.Arena);
+        if (rated)
+        {
+            _streaks[Key(winner)] = _streaks.GetValueOrDefault(Key(winner)) + 1;
+            _streaks.Remove(Key(loser));
+            ReportDuel(winner, loser, duel.Arena);
+        }
         UpdateAllTags();
     }
 
@@ -431,6 +453,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     {
         _pendingSetup.Remove(p.Slot);
         _menus.Remove(p.Slot);
+        _intros.Remove(p.Slot);
         if (DuelOf(p) is { } duel) EndDuel(duel, p, rated: false);
         _waiting.RemoveAll(w => w.Player == p);
     }
@@ -637,7 +660,34 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     void CloseMenu(CCSPlayerController p)
     {
         if (_menus.Remove(p.Slot, out var open) && open.Held != null) p.PrintToCenterHtml(" ", 1);
-        if (_menus.Count == 0) SetGameRestart(false);
+        if (_menus.Count == 0 && _intros.Count == 0) SetGameRestart(false);
+    }
+
+    // ---------------------------------------------------------------- opponent popup at the start of a duel
+
+    const float IntroSeconds = 2f;
+    const int MinStreak = 6; // more than 5 wins in a row
+    readonly Dictionary<int, (CCSPlayerController Player, string Html, float Until)> _intros = new(); // player slot -> popup
+    readonly Dictionary<string, int> _streaks = new(); // player key -> duels won in a row
+
+    void ShowIntro(CCSPlayerController p, CCSPlayerController opponent)
+    {
+        if (p.IsBot || !opponent.IsValid) return;
+        var elo = _ratings is { } ratings ? $" ({ratings.GetValueOrDefault(Key(opponent), StartRating)} ELO)" : "";
+        var html = $"vs <font color='#ffd700'>{WebUtility.HtmlEncode(opponent.PlayerName)}</font>{elo}";
+        var streak = _streaks.GetValueOrDefault(Key(p));
+        if (streak >= MinStreak) html += $"<br><font color='lime'>You're on a streak: {streak} wins in a row!</font>";
+        _intros[p.Slot] = (p, html, Server.CurrentTime + IntroSeconds);
+    }
+
+    void TickIntros()
+    {
+        foreach (var (slot, (p, html, until)) in _intros.ToList())
+        {
+            // Over with the duel, as a menu may come up then
+            if (!p.IsValid || Server.CurrentTime > until || DuelOf(p) == null) _intros.Remove(slot);
+            else p.PrintToCenterHtml(html, 1);
+        }
     }
 
     // CS2 hides center popups again every second unless the game is "restarting" (workaround from FlashingHtmlHudFix)
@@ -648,10 +698,11 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     }
 
     // Every tick: popups sent only once fade out
-    void TickMenus()
+    void TickPopups()
     {
-        if (_menus.Count == 0) return;
+        if (_menus.Count == 0 && _intros.Count == 0) return;
         SetGameRestart(true);
+        TickIntros();
         foreach (var (slot, open) in _menus.ToList())
         {
             var p = open.Player;
@@ -680,7 +731,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
 
             if (_menus.GetValueOrDefault(slot) == open) p.PrintToCenterHtml(Render(open.Menu), 1);
         }
-        if (_menus.Count == 0) SetGameRestart(false);
+        if (_menus.Count == 0 && _intros.Count == 0) SetGameRestart(false);
     }
 
     static string Render(Menu menu)
@@ -779,6 +830,8 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     // whole on every state received (so a reset in the frontend clears it); written by the background
     // listener and HTTP callbacks, read on the main thread.
     volatile ConcurrentDictionary<string, string> _tags = new();
+    const int StartRating = 1000; // as in the backend's elo.ts
+    volatile Dictionary<string, int>? _ratings; // player key -> ELO, replaced as a whole; null = backend never reached
     volatile string _defaultTag = "1000"; // players without a rating yet
     volatile bool _fillBot;
     volatile bool _randomSpawns = true;
@@ -851,6 +904,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     {
         if (state == null) return;
         _tags = new(state.Ranking.ToDictionary(p => p.SteamId, p => p.Tag));
+        _ratings = state.Ranking.ToDictionary(p => p.SteamId, p => (int)Math.Round(p.Rating));
         _defaultTag = state.DefaultTag;
         _fillBot = state.Settings.FillBot;
         _randomSpawns = state.Settings.RandomSpawns ?? true;
@@ -915,7 +969,8 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         Server.ExecuteCommand($"bot_quota_mode normal; bot_quota {quota}");
     }
 
-    record RankingEntry([property: JsonPropertyName("steamId")] string SteamId, [property: JsonPropertyName("tag")] string Tag);
+    record RankingEntry([property: JsonPropertyName("steamId")] string SteamId, [property: JsonPropertyName("tag")] string Tag,
+        [property: JsonPropertyName("rating")] double Rating);
     record Settings([property: JsonPropertyName("fillBot")] bool FillBot,
         [property: JsonPropertyName("disabledRounds")] List<string>? DisabledRounds,
         [property: JsonPropertyName("randomSpawns")] bool? RandomSpawns);
