@@ -108,6 +108,12 @@ CounterStrikeSharpHelper::installPugSharp () {
 		return 1
 	}
 
+	# PugSharp's live.cfg has 5v5 economy and round times: put CS2's own wingman values after them.
+	# Only these - the rest of that file would e.g. reset the match config's max_rounds.
+	[[ $PRESET == wingman ]] &&
+		{ echo; grep -E '^(cash_team_|mp_(freezetime|maxmoney|roundtime))' \
+			"$CSS_TARGET_DIR/cfg/gamemode_competitive2v2.cfg"; } >> cfg/PugSharp/live.cfg
+
 	local dotnet="${DOTNET:-$(command -v dotnet || echo "$HOME/.dotnet/dotnet")}"
 	local patch="$THIS_DIR/addons/CounterStrikeSharpHelper/PugSharp/knife-round.patch"
 	local out="$CSS_HOME/pugsharp-build"
