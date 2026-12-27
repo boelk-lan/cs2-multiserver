@@ -8,8 +8,12 @@
 //   - With 2-3 waiting, they are paired right away, except two who just fought each other: they only get a
 //     rematch once no other duel is running. With 3 waiting, the last loser sits out, so the winner plays
 //     the one who waited ("winner stays").
-//   - Each duel picks a random round type both players have enabled (!rounds), and one random weapon
+//   - Unless turned off in the frontend's Settings tab, both start at random places in the arena, independent of each other: any of the map's spawns there, or a
+//     place where someone stood in an earlier duel (LearnSpots).
+//   - Each duel picks a random round type both players have enabled (!rounds; types turned off in the
+//     frontend's Settings tab are never played), and one random weapon
 //     from that round type's list - the same weapon for both.
+//   - Whoever has a menu open (!rounds, !weapon) isn't matched until it's closed; menus wait for the end of a duel.
 // Round types (name, weapons, armor) are in this plugin's config file, see BoelkArenaConfig.
 //
 // ELO: every finished duel is POSTed to the backend (winner, loser), which computes the ratings.
@@ -27,8 +31,10 @@
 // addon sets Url from CSS_BOELK_ARENA_URL on every start and keeps everything else.
 using System.Collections.Concurrent;
 using System.Drawing;
+using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
+using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CounterStrikeSharp.API;
@@ -36,10 +42,10 @@ using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Attributes.Registration;
 using CounterStrikeSharp.API.Modules.Admin;
 using CounterStrikeSharp.API.Modules.Commands;
-using CounterStrikeSharp.API.Modules.Menu;
 using CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API.Modules.Utils;
 using Microsoft.Extensions.Logging;
+using Vector = CounterStrikeSharp.API.Modules.Utils.Vector;
 
 namespace BoelkArena;
 
@@ -106,12 +112,13 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
 
     // ---------------------------------------------------------------- duel state (main thread only)
 
-    class Duel(Arena arena, CCSPlayerController t, CCSPlayerController ct, RoundType type, string? weapon, string? secondary)
+    class Duel(Arena arena, CCSPlayerController t, CCSPlayerController ct, RoundType type, string? weapon, string? secondary, bool randomSpawns)
     {
         public Arena Arena = arena;
         public float StartedAt = Server.CurrentTime;
         public bool RespawnRetried;
         public CCSPlayerController T = t, Ct = ct;
+        public readonly (Spot T, Spot Ct) Spots = arena.PickTwo(randomSpawns);
         public RoundType Type = type;
         public string? Weapon = weapon, Secondary = secondary;
         public bool Has(CCSPlayerController p) => p == T || p == Ct;
@@ -147,9 +154,11 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
             _arenas = [];
             _duels.Clear();
             _waiting.Clear();
+            _menus.Clear();
             AddTimer(1f, SetupMap, TimerFlags.STOP_ON_MAPCHANGE);
         });
         LoadRoundPrefs();
+        RegisterListener<Listeners.OnTick>(TickMenus);
         // Matching runs every second (not as a one-shot timer after each change: those die on map
         // changes and left matching stuck). Waiting players get matched within a second.
         AddTimer(1f, Match, TimerFlags.REPEAT);
@@ -164,6 +173,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     {
         Server.ExecuteCommand(Config.ServerCommands);
         _arenas = ArenaFinder.Find();
+        LoadSpots();
         Logger.LogInformation("BoelkArena: {Count} arena(s) on {Map}", _arenas.Count, Server.MapName);
         Restart();
     }
@@ -187,16 +197,20 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         if (_arenas.Count == 0) return; // map not set up yet
         CheckSpawns();
         CheckRefills();
+        LearnSpots();
         _waiting.RemoveAll(w => !IsPlaying(w.Player));
-        if (_waiting.Count < 2) return;
+        // Not while choosing in a menu: its keys would move them around in the duel
+        List<Waiter> Ready() => _waiting.Where(w => !_menus.ContainsKey(w.Player.Slot)).ToList();
+        var candidates = Ready();
+        if (candidates.Count < 2) return;
         // 4+: shuffle everyone. 3: the last loser sits out, so the winner plays the one who waited.
-        var candidates = _waiting.Count == 3 ? _waiting.Where(w => w.Player != _lastLoser).ToList() : [.. _waiting];
+        if (candidates.Count == 3) candidates.RemoveAll(w => w.Player == _lastLoser);
 
         foreach (var (a, b) in Pair(candidates))
         {
             // Two who just fought each other only get a rematch once no other duel is running (then there's
             // nobody else to shuffle them with)
-            if (_waiting.Count < 4 && _duels.Count > 0 && IsRematch(a, b)) continue;
+            if (Ready().Count < 4 && _duels.Count > 0 && IsRematch(a, b)) continue;
             var arena = a.Arena ?? b.Arena ?? FreeArenas().OrderBy(_ => Random.Shared.Next()).FirstOrDefault();
             if (arena == null)
             {
@@ -282,13 +296,56 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         }
     }
 
+    // ---------------------------------------------------------------- learned start places
+
+    // Map name -> [x, y, z] of the learned places in all its arenas (each belongs to the closest one)
+    Dictionary<string, List<float[]>> _learned = new();
+    string SpotsFile => Path.Combine(ModuleDirectory, "learned-spots.json");
+
+    void LoadSpots()
+    {
+        if (_arenas.Count == 0) return;
+        try
+        {
+            if (File.Exists(SpotsFile))
+                _learned = JsonSerializer.Deserialize<Dictionary<string, List<float[]>>>(File.ReadAllText(SpotsFile)) ?? new();
+        }
+        catch (Exception ex) { Logger.LogWarning("BoelkArena: could not read {File}: {Error}", SpotsFile, ex.Message); }
+        foreach (var s in _learned.GetValueOrDefault(Server.MapName) ?? [])
+        {
+            var position = new Vector3(s[0], s[1], s[2]);
+            _arenas.MinBy(a => a.DistanceTo(position))!.Learn(position);
+        }
+        Logger.LogInformation("BoelkArena: {Count} start places", _arenas.Sum(a => a.Spots.Count));
+    }
+
+    // Every second: where a duel player stands upright on the ground, another one can start
+    void LearnSpots()
+    {
+        var learned = false;
+        foreach (var duel in _duels.Where(d => Server.CurrentTime - d.StartedAt > 3f))
+            foreach (var p in new[] { duel.T, duel.Ct })
+            {
+                if (!p.IsValid || !IsAlive(p) || _pendingSetup.Contains(p.Slot)) continue;
+                var pawn = p.PlayerPawn.Value!;
+                var flags = (PlayerFlags)pawn.Flags;
+                if (pawn.AbsOrigin == null || !flags.HasFlag(PlayerFlags.FL_ONGROUND) || flags.HasFlag(PlayerFlags.FL_DUCKING)) continue;
+                var position = ArenaFinder.ToVector3(pawn.AbsOrigin);
+                if (!duel.Arena.Learn(position)) continue;
+                if (!_learned.TryGetValue(Server.MapName, out var list)) _learned[Server.MapName] = list = [];
+                list.Add([position.X, position.Y, position.Z]);
+                learned = true;
+            }
+        if (learned) File.WriteAllText(SpotsFile, JsonSerializer.Serialize(_learned));
+    }
+
     IEnumerable<Arena> FreeArenas() =>
         _arenas.Where(a => _duels.All(d => d.Arena != a) && _waiting.All(w => w.Arena != a));
 
     void StartDuel(Arena arena, CCSPlayerController t, CCSPlayerController ct)
     {
         var type = PickRoundType(t, ct);
-        var duel = new Duel(arena, t, ct, type, Pick(type.Weapons), Pick(type.Secondary));
+        var duel = new Duel(arena, t, ct, type, Pick(type.Weapons), Pick(type.Secondary), _randomSpawns);
         _duels.Add(duel);
         _lastOpponent[t.Slot] = ct.Slot;
         _lastOpponent[ct.Slot] = t.Slot;
@@ -317,9 +374,8 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         var pawn = p.PlayerPawn.Value;
         if (pawn == null) return;
         _missingSince.Remove(p.Slot);
-        var spawns = p == duel.T ? duel.Arena.TSpawns : duel.Arena.CtSpawns;
-        var spawn = spawns[Random.Shared.Next(spawns.Count)];
-        pawn.Teleport(spawn.AbsOrigin, spawn.AbsRotation, new Vector(0, 0, 0));
+        var spot = p == duel.T ? duel.Spots.T : duel.Spots.Ct;
+        pawn.Teleport(new Vector(spot.Position.X, spot.Position.Y, spot.Position.Z), new QAngle(0, duel.Arena.YawOf(spot), 0), new Vector(0, 0, 0));
         ResetPlayer(p, duel.Type.Armor, duel.Type.Helmet);
         SetVisible(pawn, !duel.Type.Invisible);
         p.RemoveWeapons();
@@ -374,6 +430,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     void Leave(CCSPlayerController p)
     {
         _pendingSetup.Remove(p.Slot);
+        _menus.Remove(p.Slot);
         if (DuelOf(p) is { } duel) EndDuel(duel, p, rated: false);
         _waiting.RemoveAll(w => w.Player == p);
     }
@@ -446,6 +503,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         {
             if (p is { IsValid: true, IsHLTV: false } && p.Team == CsTeam.None) p.ChangeTeam(CsTeam.Terrorist);
         }, TimerFlags.STOP_ON_MAPCHANGE);
+        AddTimer(4f, () => { if (p is { IsValid: true, IsBot: false, IsHLTV: false }) PrintHelp(p); }, TimerFlags.STOP_ON_MAPCHANGE);
         return HookResult.Continue;
     }
 
@@ -513,39 +571,127 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         p.IsBot ? type.EnabledByDefault
         : _roundPrefs.GetValueOrDefault(p.SteamID.ToString())?.GetValueOrDefault(type.Name, type.EnabledByDefault) ?? type.EnabledByDefault;
 
+    // Without the ones turned off in the frontend (all of them off = all on)
+    List<RoundType> AllowedRounds() =>
+        Config.RoundTypes.Where(t => !_disabledRounds.Contains(t.Name)).ToList() is { Count: > 0 } allowed ? allowed : Config.RoundTypes;
+
     // Random round type both players have enabled; if they have none in common, any default one
     RoundType PickRoundType(CCSPlayerController a, CCSPlayerController b)
     {
-        var common = Config.RoundTypes.Where(t => Enabled(a, t) && Enabled(b, t)).ToList();
-        if (common.Count == 0) common = Config.RoundTypes.Where(t => t.EnabledByDefault).ToList();
-        if (common.Count == 0) common = Config.RoundTypes;
+        var allowed = AllowedRounds();
+        var common = allowed.Where(t => Enabled(a, t) && Enabled(b, t)).ToList();
+        if (common.Count == 0) common = allowed.Where(t => t.EnabledByDefault).ToList();
+        if (common.Count == 0) common = allowed;
         return common.Count == 0 ? new RoundType { Name = "Knife" } : common[Random.Shared.Next(common.Count)];
     }
 
-    // Center-screen menu: redrawn every tick, so toggles show instantly (a chat menu prints ~10 lines each
-    // time, which CS2 shows one after another), and it stays on its page after a selection.
     [ConsoleCommand("css_rounds", "Choose which arena round types you want to play")]
     [ConsoleCommand("css_guns", "Choose which arena round types you want to play")]
     [ConsoleCommand("css_round", "Choose which arena round types you want to play")]
     public void OnRounds(CCSPlayerController? caller, CommandInfo info)
     {
-        if (caller is not { IsValid: true, IsBot: false }) return;
-        static string Label(bool on, RoundType type) =>
-            $"<font color='{(on ? "lime" : "grey")}'>{(on ? "ON" : "OFF")}</font> {type.Name}";
-        var menu = new CenterHtmlMenu("Round types (!close)", this) { PostSelectAction = PostSelectAction.Nothing };
-        foreach (var type in Config.RoundTypes)
-        {
-            menu.AddMenuOption(Label(Enabled(caller, type), type), (player, option) =>
+        if (caller is not { IsValid: true, IsBot: false } p) return;
+        OpenMenu(p, new Menu("Round types", "on/off", AllowedRounds().Select(type => new MenuOption(
+            () => $"<font color='{(Enabled(p, type) ? "lime" : "grey")}'>{(Enabled(p, type) ? "ON" : "OFF")}</font> {WebUtility.HtmlEncode(type.Name)}",
+            () =>
             {
-                var key = player.SteamID.ToString();
+                var key = p.SteamID.ToString();
                 if (!_roundPrefs.TryGetValue(key, out var prefs)) _roundPrefs[key] = prefs = new();
-                var on = !Enabled(player, type);
-                prefs[type.Name] = on;
+                prefs[type.Name] = !Enabled(p, type);
                 File.WriteAllText(RoundPrefsFile, JsonSerializer.Serialize(_roundPrefs));
-                option.Text = Label(on, type);
-            });
+            })).ToList()));
+    }
+
+    // ---------------------------------------------------------------- center popup menu
+
+    // Same controls and look as the map vote in our PugSharp patch: W/S move, D selects (E would also open the
+    // buy menu), plus A for back/close
+    record MenuOption(Func<string> Label, Action Select);
+
+    class Menu(string title, string action, List<MenuOption> options, Menu? back = null)
+    {
+        public string Title = title, Action = action;
+        public List<MenuOption> Options = options;
+        public Menu? Back = back;
+        public int Position;
+    }
+
+    class OpenedMenu(CCSPlayerController player, Menu menu)
+    {
+        public CCSPlayerController Player = player;
+        public Menu Menu = menu;
+        public PlayerButtons? Held; // buttons down in the last tick, so a key counts once per press; null = not shown yet
+        public float LastInput;
+    }
+
+    const float MenuIdleSeconds = 20f; // then it closes by itself, so nobody waits for an absent opponent
+    readonly Dictionary<int, OpenedMenu> _menus = new(); // player slot -> their menu
+
+    void OpenMenu(CCSPlayerController p, Menu menu)
+    {
+        if (menu.Options.Count == 0) return;
+        _menus[p.Slot] = new OpenedMenu(p, menu);
+        if (DuelOf(p) != null) p.PrintToChat($" {ChatColors.Green}[Arena]{ChatColors.Default} The menu opens after this duel");
+    }
+
+    void CloseMenu(CCSPlayerController p)
+    {
+        if (_menus.Remove(p.Slot, out var open) && open.Held != null) p.PrintToCenterHtml(" ", 1);
+        if (_menus.Count == 0) SetGameRestart(false);
+    }
+
+    // CS2 hides center popups again every second unless the game is "restarting" (workaround from FlashingHtmlHudFix)
+    static void SetGameRestart(bool on)
+    {
+        var rules = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules").FirstOrDefault()?.GameRules;
+        if (rules != null) rules.GameRestart = on && rules.RestartRoundTime < Server.CurrentTime;
+    }
+
+    // Every tick: popups sent only once fade out
+    void TickMenus()
+    {
+        if (_menus.Count == 0) return;
+        SetGameRestart(true);
+        foreach (var (slot, open) in _menus.ToList())
+        {
+            var p = open.Player;
+            if (!p.IsValid)
+            {
+                _menus.Remove(slot);
+                continue;
+            }
+            if (DuelOf(p) != null) continue; // shown once the duel is over
+
+            var buttons = p.Pawn.Value?.MovementServices != null ? p.Buttons : 0;
+            // First tick: whatever is held right now isn't meant for the menu
+            var pressed = buttons & ~(open.Held ?? buttons);
+            if (open.Held == null || pressed != 0) open.LastInput = Server.CurrentTime;
+            open.Held = buttons;
+
+            var menu = open.Menu;
+            var step = pressed.HasFlag(PlayerButtons.Forward) ? -1 : pressed.HasFlag(PlayerButtons.Back) ? 1 : 0;
+            menu.Position = (menu.Position + step + menu.Options.Count) % menu.Options.Count;
+            if (pressed.HasFlag(PlayerButtons.Moveright))
+                menu.Options[menu.Position].Select();
+            else if (pressed.HasFlag(PlayerButtons.Moveleft) && menu.Back != null)
+                open.Menu = menu.Back;
+            else if (pressed.HasFlag(PlayerButtons.Moveleft) || Server.CurrentTime - open.LastInput > MenuIdleSeconds)
+                CloseMenu(p);
+
+            if (_menus.GetValueOrDefault(slot) == open) p.PrintToCenterHtml(Render(open.Menu), 1);
         }
-        menu.Open(caller);
+        if (_menus.Count == 0) SetGameRestart(false);
+    }
+
+    static string Render(Menu menu)
+    {
+        const int visible = 5; // more don't fit into the popup
+        const string yellow = "<font color='#ffd700'>";
+        var first = Math.Clamp(menu.Position - visible / 2, 0, Math.Max(0, menu.Options.Count - visible));
+        var lines = menu.Options.Skip(first).Take(visible)
+            .Select((o, i) => first + i == menu.Position ? $"{yellow}&gt;</font> {o.Label()}" : o.Label());
+        return $"{menu.Title} {menu.Position + 1}/{menu.Options.Count}<br><font class='fontSize-s'>{yellow}W/S</font> move, " +
+            $"{yellow}D</font> {menu.Action}, {yellow}A</font> {(menu.Back == null ? "close" : "back")}<br>{string.Join("<br>", lines)}</font>";
     }
 
     // ---------------------------------------------------------------- custom weapon (!weapon)
@@ -574,22 +720,41 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     [ConsoleCommand("css_custom", "Choose your weapon for Custom arena rounds")]
     public void OnWeapon(CCSPlayerController? caller, CommandInfo info)
     {
-        if (caller is not { IsValid: true, IsBot: false }) return;
-        var categories = new CenterHtmlMenu($"Custom weapon: {Short(CustomWeapon(caller))} (!close)", this);
+        if (caller is not { IsValid: true, IsBot: false } p) return;
+        var categories = new Menu($"Custom weapon: {Short(CustomWeapon(p))}", "open", []);
         foreach (var (category, weapons) in WeaponCategories)
-            categories.AddMenuOption(category, (player, _) =>
+        {
+            var menu = new Menu(category, "select", weapons.Select(weapon => new MenuOption(() => Short(weapon), () =>
             {
-                var menu = new CenterHtmlMenu($"{category} (!close)", this) { PostSelectAction = PostSelectAction.Close };
-                foreach (var weapon in weapons)
-                    menu.AddMenuOption(Short(weapon), (pl, _) =>
-                    {
-                        _customWeapons[pl.SteamID.ToString()] = weapon;
-                        File.WriteAllText(CustomWeaponsFile, JsonSerializer.Serialize(_customWeapons));
-                        pl.PrintToChat($" {ChatColors.Green}[Arena]{ChatColors.Default} Custom rounds: {ChatColors.Gold}{Short(weapon)}");
-                    });
-                menu.Open(player);
-            });
-        categories.Open(caller);
+                _customWeapons[p.SteamID.ToString()] = weapon;
+                File.WriteAllText(CustomWeaponsFile, JsonSerializer.Serialize(_customWeapons));
+                p.PrintToChat($" {ChatColors.Green}[Arena]{ChatColors.Default} Custom rounds: {ChatColors.Gold}{Short(weapon)}");
+                CloseMenu(p);
+            })).ToList(), categories);
+            categories.Options.Add(new MenuOption(() => category, () => _menus[p.Slot].Menu = menu));
+        }
+        OpenMenu(p, categories);
+    }
+
+    // Also shown to everyone who joins
+    [ConsoleCommand("css_help", "Lists the arena chat commands")]
+    public void OnHelp(CCSPlayerController? caller, CommandInfo info)
+    {
+        if (caller is { IsValid: true, IsBot: false }) PrintHelp(caller);
+    }
+
+    static void PrintHelp(CCSPlayerController p)
+    {
+        p.PrintToChat($" {ChatColors.Green}[Arena]{ChatColors.Default} Commands:");
+        foreach (var (command, text) in new[]
+        {
+            ("!rounds", "choose your round types"),
+            ("!weapon", "choose your weapon for Custom rounds"),
+            ("!close", "close the menu"),
+            ("!kill", "suicide, loses the duel"),
+            ("!help", "show this list"),
+        })
+            p.PrintToChat($" {ChatColors.Gold}{command}{ChatColors.Default} - {text}");
     }
 
     // !kill: suicide. In a duel that counts as a loss (the opponent wins, rated).
@@ -602,7 +767,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     [ConsoleCommand("css_close", "Closes the open menu")]
     public void OnClose(CCSPlayerController? caller, CommandInfo info)
     {
-        if (caller is { IsValid: true }) MenuManager.GetActiveMenu(caller)?.Close();
+        if (caller is { IsValid: true }) CloseMenu(caller);
     }
 
     // ---------------------------------------------------------------- backend: ELO reports, tags, settings
@@ -616,6 +781,8 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     volatile ConcurrentDictionary<string, string> _tags = new();
     volatile string _defaultTag = "1000"; // players without a rating yet
     volatile bool _fillBot;
+    volatile bool _randomSpawns = true;
+    volatile List<string> _disabledRounds = []; // round type names
 
     static string Key(CCSPlayerController p) => p.IsBot ? $"bot:{p.PlayerName}" : p.SteamID.ToString();
 
@@ -686,6 +853,8 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         _tags = new(state.Ranking.ToDictionary(p => p.SteamId, p => p.Tag));
         _defaultTag = state.DefaultTag;
         _fillBot = state.Settings.FillBot;
+        _randomSpawns = state.Settings.RandomSpawns ?? true;
+        _disabledRounds = state.Settings.DisabledRounds ?? [];
         Server.NextFrame(() => { UpdateAllTags(); UpdateBotQuota(); });
     }
 
@@ -747,7 +916,9 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     }
 
     record RankingEntry([property: JsonPropertyName("steamId")] string SteamId, [property: JsonPropertyName("tag")] string Tag);
-    record Settings([property: JsonPropertyName("fillBot")] bool FillBot);
+    record Settings([property: JsonPropertyName("fillBot")] bool FillBot,
+        [property: JsonPropertyName("disabledRounds")] List<string>? DisabledRounds,
+        [property: JsonPropertyName("randomSpawns")] bool? RandomSpawns);
     record EloResponse(
         [property: JsonPropertyName("ranking")] List<RankingEntry> Ranking,
         [property: JsonPropertyName("settings")] Settings Settings,
