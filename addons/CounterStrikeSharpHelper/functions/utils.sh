@@ -10,10 +10,14 @@
 # stable pinned version). Files are still cached locally by filename, so a
 # given build is only downloaded once - see CounterStrikeSharpHelper::downloadFile.
 CounterStrikeSharpHelper::latestAssetUrl () {
-	local repo="$1" pattern="$2"
-	wget -qO- "https://api.github.com/repos/$repo/releases?per_page=20" | jq -r --arg pattern "$pattern" '
+	local repo="$1" pattern="$2" url
+	url="$(wget -qO- --timeout=10 --tries=2 "https://api.github.com/repos/$repo/releases?per_page=20" | jq -r --arg pattern "$pattern" '
 		[.[] | .assets[] | select(.name | test($pattern))][0].browser_download_url // empty
-	'
+	' 2>/dev/null)"
+	# GitHub unreachable or rate limit used up: the newest build in the cache (downloadFile only looks at the name)
+	[[ $url ]] || url="$(ls -t "$CSS_FILECACHE_DIR" | grep -E -m1 "$pattern")" &&
+		[[ $url != */* ]] && echo "GitHub lookup for $repo failed, using $url from the cache" >&2
+	echo "$url"
 }
 
 # Downloads $1 into the file cache (skipping the download if already cached
