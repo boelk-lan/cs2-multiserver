@@ -791,7 +791,7 @@ index 9d24e3e..fe074fb 100644
 -        ShowMenuToTeam(_CurrentMatchTeamToVote!, _TextHelper.GetText(nameof(Resources.PugSharp_Match_VoteMapMenuHeader)), mapOptions);
 +    private void ShowMapMenus()
 +    {
-+        const int visibleMaps = 5; // more don't fit into the popup
++        const int visibleMaps = 5; // the popup grows with its lines, its width is fixed by CS2 (400px)
 +        const string yellow = "<font color='#ffd700'>";
 +        string Label(Vote map) => System.Net.WebUtility.HtmlEncode(MapLabel(map.Name)) + (map.Votes.Count > 0 ? $" ({map.Votes.Count})" : string.Empty);
  
@@ -803,7 +803,7 @@ index 9d24e3e..fe074fb 100644
 +            var vote = _MapsToSelect.Find(m => m.Votes.Any(v => v.SteamID == player.SteamID));
 +            if (vote != null)
 +            {
-+                player.ShowPopup($"You voted for {System.Net.WebUtility.HtmlEncode(MapLabel(vote.Name))} ({seconds})<br><font class='fontSize-s'>{string.Join("<br>", _MapsToSelect.Where(m => m.Votes.Count > 0).Take(visibleMaps).Select(Label))}</font>");
++                player.ShowPopup($"<font class='fontSize-l'>You voted for {System.Net.WebUtility.HtmlEncode(MapLabel(vote.Name))} ({seconds})</font><br><font class='fontSize-ml'>{string.Join("<br>", _MapsToSelect.Where(m => m.Votes.Count > 0).OrderByDescending(m => m.Votes.Count).Take(visibleMaps).Select(Label))}</font>");
 +                continue;
 +            }
  
@@ -811,7 +811,7 @@ index 9d24e3e..fe074fb 100644
 +            var position = _MenuPosition.GetValueOrDefault(player.SteamID);
 +            var first = Math.Clamp(position - (visibleMaps / 2), 0, Math.Max(0, _MapsToSelect.Count - visibleMaps));
 +            var lines = _MapsToSelect.Skip(first).Take(visibleMaps).Select((map, i) => first + i == position ? $"{yellow}&gt; {Label(map)}</font>" : Label(map));
-+            player.ShowPopup($"Vote for a map {position + 1}/{_MapsToSelect.Count} ({seconds})<br><font class='fontSize-s'>{yellow}W/S</font> move, {yellow}D</font> vote<br>{string.Join("<br>", lines)}</font>");
++            player.ShowPopup($"<font class='fontSize-l'>Vote for a map {position + 1}/{_MapsToSelect.Count} ({seconds})</font><br><font class='fontSize-sm'>{yellow}W/S</font> move, {yellow}D</font> vote</font><br><font class='fontSize-ml'>{string.Join("<br>", lines)}</font>");
 +        }
 +    }
  
@@ -857,8 +857,8 @@ index 9d24e3e..fe074fb 100644
 +
 +        var position = _MapWheel.Position(now);
 +        var html = _MapWheel.HasStopped(now)
-+            ? $"{yellow}{System.Net.WebUtility.HtmlEncode(MapLabel(_MapWheel.Winner))}</font><br>wins!"
-+            : $"{Label(_MapWheel[position - 1])}<br>{yellow}&gt; {Label(_MapWheel[position])} &lt;</font><br>{Label(_MapWheel[position + 1])}";
++            ? $"<font class='fontSize-xl'>{yellow}{System.Net.WebUtility.HtmlEncode(MapLabel(_MapWheel.Winner))}</font><br>wins!</font>"
++            : $"<font class='fontSize-l'>{Label(_MapWheel[position - 2])}<br>{Label(_MapWheel[position - 1])}<br>{yellow}&gt; {Label(_MapWheel[position])} &lt;</font><br>{Label(_MapWheel[position + 1])}<br>{Label(_MapWheel[position + 2])}</font>";
 +        DoForAll(AllMatchPlayers.Select(p => p.Player), p => p.ShowPopup(html));
 +    }
  
@@ -1063,19 +1063,19 @@ index 9d24e3e..fe074fb 100644
 +        var sides = SideOptions();
 +        string[] options = [$"Stay {sides[0]}", $"Switch to {sides[1]}"];
 +
-+        DoForAll(GetOtherTeam(team).Players.Select(p => p.Player), p => p.ShowPopup($"{System.Net.WebUtility.HtmlEncode(team.TeamConfig.Name)} chooses a side ({seconds})"));
++        DoForAll(GetOtherTeam(team).Players.Select(p => p.Player), p => p.ShowPopup($"<font class='fontSize-l'>{System.Net.WebUtility.HtmlEncode(team.TeamConfig.Name)} chooses a side ({seconds})</font>"));
 +        foreach (var player in team.Players.Select(p => p.Player))
 +        {
 +            var vote = _TeamVotes.Find(t => t.Votes.Any(v => v.SteamID == player.SteamID));
 +            if (vote != null)
 +            {
-+                player.ShowPopup($"You chose {vote.Name}, waiting for your team ({seconds})");
++                player.ShowPopup($"<font class='fontSize-l'>You chose {vote.Name}, waiting for your team ({seconds})</font>");
 +                continue;
 +            }
 +
 +            var position = _MenuPosition.GetValueOrDefault(player.SteamID);
 +            var lines = options.Select((option, i) => i == position ? $"{yellow}&gt; {option}</font>" : option);
-+            player.ShowPopup($"Choose your side ({seconds})<br><font class='fontSize-s'>{yellow}W/S</font> move, {yellow}D</font> choose</font><br>{string.Join("<br>", lines)}");
++            player.ShowPopup($"<font class='fontSize-l'>Choose your side ({seconds})</font><br><font class='fontSize-sm'>{yellow}W/S</font> move, {yellow}D</font> choose</font><br><font class='fontSize-l'>{string.Join("<br>", lines)}</font>");
 +        }
      }
  
