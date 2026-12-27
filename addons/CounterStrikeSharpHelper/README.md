@@ -54,10 +54,10 @@ exact GitHub release tag.
    on top. It is pinned to `PUGSHARP_VERSION` (`functions/hooks.sh`) and its own
    DLLs are rebuilt from source with `PugSharp/knife-round.patch` (match config
    `"knife_round": true`: a knife round decides which team picks its side; any player can `!skip` it;
-   two or more maps in `maplist`: after the ready-up the teams ban maps in turns in an on-screen menu
-   (W/S and E), workshop maps are listed by ID with their title in `"map_names"`;
+   two or more maps in `maplist`: after the ready-up everyone votes in an on-screen menu (W/S and D)
+   and a wheel with all votes picks the map, workshop maps are listed by ID with their title in `"map_names"`;
    `"bot_match": true`: bots play by themselves, a debug option for testing results; popups
-   for players who still have to `!ready` or, after the knife round, choose their side; after the map reload
+   for players who still have to `!ready` and an on-screen menu for the side choice after the knife round; after the map reload
    the match starts by itself once everyone is connected again, without a second `!ready`;
    PugSharp follows the side switch in every overtime, not only the first).
    Needs `dotnet` and `git`; if the build fails, the stock release runs.
