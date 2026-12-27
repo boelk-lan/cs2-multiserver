@@ -114,6 +114,11 @@ CounterStrikeSharpHelper::installPugSharp () {
 		{ echo; grep -E '^(cash_team_|mp_(freezetime|maxmoney|roundtime))' \
 			"$CSS_TARGET_DIR/cfg/gamemode_competitive2v2.cfg"; } >> cfg/PugSharp/live.cfg
 
+	# CS2's gamemode cfgs add a bot on every map load. After the map vote's switch the players still
+	# hold their slots, the bot takes the last one, GOTV gets none and the server crashes.
+	# CS2 runs these files right after the gamemode cfgs, before any bot joins.
+	echo "bot_quota 0" | tee cfg/gamemode_competitive_server.cfg > cfg/gamemode_competitive2v2_server.cfg
+
 	local dotnet="${DOTNET:-$(command -v dotnet || echo "$HOME/.dotnet/dotnet")}"
 	local patch="$THIS_DIR/addons/CounterStrikeSharpHelper/PugSharp/knife-round.patch"
 	local out="$CSS_HOME/pugsharp-build"
