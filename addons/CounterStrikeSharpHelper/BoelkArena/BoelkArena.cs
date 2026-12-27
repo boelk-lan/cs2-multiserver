@@ -59,6 +59,8 @@ public class RoundType
     public bool Helmet { get; set; } = true;
     public bool EnabledByDefault { get; set; } = true;
     public bool Knife { get; set; } = true; // also give a knife
+    public int Health { get; set; } = 100;
+    public bool HeadshotOnly { get; set; } = false; // hits anywhere else do no damage
     public bool Invisible { get; set; } = false; // player models invisible (the "Shadow" round)
     public bool Custom { get; set; } = false; // each player gets their own weapon, picked with !weapon
     // Give the weapon again RefillSeconds after it's used up (grenades thrown, taser fired)
@@ -93,8 +95,9 @@ public class BoelkArenaConfig : BasePluginConfig
         new() { Name = "Scout", Weapons = ["weapon_ssg08"] },
         new() { Name = "AWP", Weapons = ["weapon_awp"] },
         new() { Name = "Deagle", Weapons = ["weapon_deagle"], Armor = false, Helmet = false },
+        new() { Name = "Headshot only", Weapons = ["weapon_deagle"], Armor = false, Helmet = false, HeadshotOnly = true },
         new() { Name = "Knife", Weapons = [], Armor = false, Helmet = false },
-        new() { Name = "Frag nade", Weapons = ["weapon_hegrenade"], Armor = false, Helmet = false, Knife = false, Refill = true },
+        new() { Name = "Frag nade", Weapons = ["weapon_hegrenade"], Health = 20, Armor = false, Helmet = false, Knife = false, Refill = true },
         new() { Name = "Molotov", Weapons = ["weapon_molotov"], Armor = false, Helmet = false, Knife = false, Refill = true, RefillSeconds = 3f },
         new() { Name = "Custom", Custom = true },
         new() { Name = "Shadow", Weapons = [], Armor = false, Helmet = false, Invisible = true },
@@ -161,6 +164,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         });
         LoadRoundPrefs();
         RegisterListener<Listeners.OnTick>(TickPopups);
+        RegisterListener<Listeners.OnPlayerTakeDamagePre>(OnTakeDamage);
         // Matching runs every second (not as a one-shot timer after each change: those die on map
         // changes and left matching stuck). Waiting players get matched within a second.
         AddTimer(1f, Match, TimerFlags.REPEAT);
@@ -370,7 +374,15 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
 
     static string? Pick(List<string> list) => list.Count == 0 ? null : list[Random.Shared.Next(list.Count)];
 
-    // Teleport into the arena, full health/armor, the duel's weapons
+    // Headshot only rounds. Not mp_damage_headshot_only: that applies to every arena. Falling and !kill still work.
+    HookResult OnTakeDamage(CCSPlayerPawn victim, CTakeDamageInfo info)
+    {
+        if (victim.OriginalController.Value is not { } p || DuelOf(p) is not { Type.HeadshotOnly: true }) return HookResult.Continue;
+        var byPlayer = info.Attacker.Value is { DesignerName: "player" } attacker && attacker.Index != victim.Index;
+        return byPlayer && info.GetHitGroup() != HitGroup_t.HITGROUP_HEAD ? HookResult.Handled : HookResult.Continue;
+    }
+
+    // Teleport into the arena, the round type's health/armor, the duel's weapons
     void SetupPlayer(CCSPlayerController p, Duel duel)
     {
         var pawn = p.PlayerPawn.Value;
@@ -378,7 +390,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         _missingSince.Remove(p.Slot);
         var spot = p == duel.T ? duel.Spots.T : duel.Spots.Ct;
         pawn.Teleport(new Vector(spot.Position.X, spot.Position.Y, spot.Position.Z), new QAngle(0, duel.Arena.YawOf(spot), 0), new Vector(0, 0, 0));
-        ResetPlayer(p, duel.Type.Armor, duel.Type.Helmet);
+        ResetPlayer(p, duel.Type.Armor, duel.Type.Helmet, duel.Type.Health);
         SetVisible(pawn, !duel.Type.Invisible);
         p.RemoveWeapons();
         var weapon = duel.Type.Custom ? CustomWeapon(p) : duel.Weapon;
@@ -408,11 +420,11 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         Utilities.SetStateChanged(pawn, "CBaseModelEntity", "m_clrRender");
     }
 
-    void ResetPlayer(CCSPlayerController p, bool armor, bool helmet)
+    void ResetPlayer(CCSPlayerController p, bool armor, bool helmet, int health = 100)
     {
         var pawn = p.PlayerPawn.Value;
         if (pawn == null) return;
-        pawn.Health = 100;
+        pawn.Health = health;
         Utilities.SetStateChanged(pawn, "CBaseEntity", "m_iHealth");
         Server.NextWorldUpdate(() =>
         {
