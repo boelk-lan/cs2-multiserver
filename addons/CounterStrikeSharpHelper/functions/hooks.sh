@@ -36,6 +36,9 @@ CounterStrikeSharpHelper::updateInstance () {
 	# would leave a ~300 MB core dump in /var/lib/systemd/coredump - so don't write one.
 	LAUNCH_CMD="prlimit --core=0 $LAUNCH_CMD"
 
+	# CS2 only writes its round backup files (PugSharp's round restore) when launched with this
+	[[ $CSS_PUGSHARP ]] && LAUNCH_CMD+=" -allow_round_backup_files"
+
 	warning <<-EOF
 		The CounterStrikeSharp helper addon is early-stage and UNTESTED against
 		a live CS2 server. It will overwrite Metamod/CounterStrikeSharp files in
