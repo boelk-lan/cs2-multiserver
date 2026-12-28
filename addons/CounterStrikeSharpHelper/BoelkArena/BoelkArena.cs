@@ -716,9 +716,9 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     {
         if (p.IsBot || !opponent.IsValid) return;
         var elo = _ratings is { } ratings ? $" ({ratings.GetValueOrDefault(Key(opponent), StartRating)} ELO)" : "";
-        var html = $"vs <font color='#ffd700'>{WebUtility.HtmlEncode(opponent.PlayerName)}</font>{elo}";
+        var html = $"<font class='fontSize-l'>vs <font color='#ffd700'>{WebUtility.HtmlEncode(opponent.PlayerName)}</font>{elo}</font>";
         var streak = _streaks.GetValueOrDefault(Key(p));
-        if (streak >= MinStreak) html += $"<br><font color='lime'>You're on a streak: {streak} wins in a row!</font>";
+        if (streak >= MinStreak) html += $"<br><font class='fontSize-ml'><font color='lime'>You're on a streak: {streak} wins in a row!</font></font>";
         _intros[p.Slot] = (p, html, Server.CurrentTime + IntroSeconds);
     }
 
@@ -789,8 +789,8 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
         var first = Math.Clamp(menu.Position - visible / 2, 0, Math.Max(0, menu.Options.Count - visible));
         var lines = menu.Options.Skip(first).Take(visible)
             .Select((o, i) => active && first + i == menu.Position ? $"{yellow}&gt;</font> {o.Label()}" : o.Label());
-        var html = $"{menu.Title} {menu.Position + 1}/{menu.Options.Count}<br><font class='fontSize-s'>{yellow}W/S</font> move, " +
-            $"{yellow}D</font> {menu.Action}, {yellow}A</font> {(menu.Back == null ? "close" : "back")}<br>{string.Join("<br>", lines)}</font>";
+        var html = $"<font class='fontSize-l'>{menu.Title} {menu.Position + 1}/{menu.Options.Count}</font><br><font class='fontSize-sm'>{yellow}W/S</font> move, " +
+            $"{yellow}D</font> {menu.Action}, {yellow}A</font> {(menu.Back == null ? "close" : "back")}</font><br><font class='fontSize-ml'>{string.Join("<br>", lines)}</font>";
         return active ? html : $"<font color='#888888'>{html}</font>";
     }
 
