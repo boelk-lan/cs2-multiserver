@@ -204,10 +204,11 @@ CounterStrikeSharpHelper::installBoelkStatus () {
 	fi
 	# mp_autokick 0 on every server type: nobody is ever kicked or banned for team kills / team damage
 	# tv_delay 0: GOTV is live (CS2 defaults to 105 s in competitive, 60 s in wingman)
+	# sv_deltaticks_enforce 0: else CS2 kicks GOTV viewers ("Client delta ticks out of order") despite a perfect connection
 	jq -n \
 		--arg url "$CSS_BOELK_STATUS_URL" \
 		--argjson admin "$([[ $CSS_BOELK_EVERYONE_ADMIN ]] && echo true || echo false)" \
-		--arg commands "mp_autokick 0; tv_delay 0; $CSS_BOELK_MAP_COMMANDS" \
+		--arg commands "mp_autokick 0; tv_delay 0; sv_deltaticks_enforce 0; $CSS_BOELK_MAP_COMMANDS" \
 		--arg pugsharp "$pugsharpFile" \
 		'{Url: $url, EveryoneAdmin: $admin, MapStartCommands: $commands, PugSharpConfigFile: $pugsharp, ConfigVersion: 1}' \
 		> addons/counterstrikesharp/configs/plugins/BoelkStatus/BoelkStatus.json
