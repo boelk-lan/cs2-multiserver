@@ -602,7 +602,7 @@ index 0000000..8fe04a4
 +    public bool IsDone(DateTime now) => (now - start).TotalSeconds >= _Spin + _WinnerSeconds;
 +}
 diff --git a/PugSharp.Match/Match.cs b/PugSharp.Match/Match.cs
-index 9d24e3e..8d55bde 100644
+index 9d24e3e..6f86a99 100644
 --- a/PugSharp.Match/Match.cs
 +++ b/PugSharp.Match/Match.cs
 @@ -23,7 +23,7 @@ public class Match : IDisposable
@@ -794,6 +794,15 @@ index 9d24e3e..8d55bde 100644
      }
  
      private void ReadyReminderTimer_Elapsed(object? sender, System.Timers.ElapsedEventArgs e)
+@@ -708,7 +726,7 @@ public class Match : IDisposable
+                 foreach (var player in notReadyPlayers)
+                 {
+                     player.PrintToChat(remindMessage);
+-                    player.Clan = _TextHelper.GetText(nameof(Resources.PugSharp_Match_NotReadyTag));
++                    player.Clan = player.Team == Team.Spectator ? "[Spec]" : _TextHelper.GetText(nameof(Resources.PugSharp_Match_NotReadyTag));
+                 }
+             }
+             catch (Exception ex)
 @@ -718,6 +736,176 @@ public class Match : IDisposable
          });
      }
