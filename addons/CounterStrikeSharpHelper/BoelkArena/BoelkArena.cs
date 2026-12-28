@@ -784,7 +784,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
 
     static string Render(Menu menu, bool active)
     {
-        const int visible = 5; // more don't fit into the popup
+        const int visible = 4; // a fifth line at this text size ends up outside of the popup
         var yellow = active ? "<font color='#ffd700'>" : "<font color='#888888'>";
         var first = Math.Clamp(menu.Position - visible / 2, 0, Math.Max(0, menu.Options.Count - visible));
         var lines = menu.Options.Skip(first).Take(visible)
@@ -821,7 +821,7 @@ public class BoelkArenaPlugin : BasePlugin, IPluginConfig<BoelkArenaConfig>
     public void OnWeapon(CCSPlayerController? caller, CommandInfo info)
     {
         if (caller is not { IsValid: true, IsBot: false } p) return;
-        var categories = new Menu($"Custom weapon: {Short(CustomWeapon(p))}", "open", []);
+        var categories = new Menu($"Weapon: {Short(CustomWeapon(p))}", "open", []);
         foreach (var (category, weapons) in WeaponCategories)
         {
             var menu = new Menu(category, "select", weapons.Select(weapon => new MenuOption(() => Short(weapon), () =>
